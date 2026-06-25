@@ -1,10 +1,18 @@
 """
 study_rpg.py — Full Study RPG in one file.
 Run with: streamlit run study_rpg.py
+
+Fixes applied (v2):
+  - Removed all split H()-open / H()-close patterns; every card is one atomic H() call
+  - Streamlit native widgets (number_input, button, columns) never wrapped in raw HTML divs
+  - bonus_ln HTML uses consistent double-quote attributes to avoid markdown escaping
+  - CSS label selector scoped to sidebar only, fixing number input label visibility
+  - Deduplicated quest-completion logic into complete_quest()
+  - All f-string HTML audited for unclosed tags and quote consistency
 """
 
 import streamlit as st
-import json, os, time, random, math
+import json, os, time, random
 from datetime import datetime, date
 
 # ============================================================
@@ -100,8 +108,7 @@ def apply_level_rewards(p, level):
 
 def update_streak(p):
     today = str(date.today())
-    last = p.get("last_study_date")
-    broken = False
+    last  = p.get("last_study_date")
     if last is None:
         p["streak"] = 1
     elif last == today:
@@ -111,10 +118,9 @@ def update_streak(p):
         if delta == 1:
             p["streak"] += 1
         else:
-            broken = True
             p["streak"] = 1
     p["last_study_date"] = today
-    return p, broken
+    return p
 
 def add_session(p, minutes, xp):
     h = load_history()
@@ -137,7 +143,7 @@ def get_or_refresh_quests(p):
             {"id":"q7","text":"Start a session before noon 🌅","type":"morning","target":1,"xp":30,"done":False},
             {"id":"q8","text":"Complete 1 Pomodoro session","type":"sessions","target":1,"xp":25,"done":False},
         ]
-        p["daily_quests"] = random.sample(pool, 3)
+        p["daily_quests"]     = random.sample(pool, 3)
         p["quests_reset_date"] = today
         save_player(p)
     return p
@@ -155,17 +161,17 @@ ACHIEVEMENTS = {
 
 def check_achievements(p):
     earned = p.get("achievements", [])
-    new = []
-    hour = datetime.now().hour
+    new    = []
+    hour   = datetime.now().hour
     checks = [
-        ("first_session", p.get("sessions_completed",0) >= 1),
-        ("streak_3",      p.get("streak",0) >= 3),
-        ("streak_7",      p.get("streak",0) >= 7),
-        ("level_5",       p.get("level",1) >= 5),
-        ("level_10",      p.get("level",1) >= 10),
-        ("hours_10",      p.get("total_study_minutes",0) >= 600),
+        ("first_session", p.get("sessions_completed", 0) >= 1),
+        ("streak_3",      p.get("streak", 0) >= 3),
+        ("streak_7",      p.get("streak", 0) >= 7),
+        ("level_5",       p.get("level", 1) >= 5),
+        ("level_10",      p.get("level", 1) >= 10),
+        ("hours_10",      p.get("total_study_minutes", 0) >= 600),
         ("night_owl",     hour >= 23 or hour <= 4),
-        ("marathon",      p.get("total_study_minutes",0) >= 90),
+        ("marathon",      p.get("total_study_minutes", 0) >= 90),
     ]
     for key, cond in checks:
         if cond and key not in earned:
@@ -182,6 +188,34 @@ def get_level_title(level):
     if level < 20: return "Academic Weapon"
     if level < 30: return "Legendary Nerd"
     return "Transcendent Brain"
+
+# ============================================================
+#  QUEST HELPERS  (deduplicated from Home + Quests pages)
+# ============================================================
+
+def evaluate_quest_auto_progress(p, mins_this_session=0):
+    """Check session/minutes/long_session quests and mark done if criteria met.
+    Returns updated player and list of newly-completed quest indices."""
+    newly_done = []
+    for i, q in enumerate(p.get("daily_quests", [])):
+        if q.get("done"):
+            continue
+        completed = False
+        if   q["type"] == "sessions"      and p["sessions_completed"] >= q["target"]: completed = True
+        elif q["type"] == "minutes"       and p["total_study_minutes"] >= q["target"]: completed = True
+        elif q["type"] == "long_session"  and mins_this_session >= q["target"]: completed = True
+        if completed:
+            p["daily_quests"][i]["done"] = True
+            p, _, _ = add_xp(p, q["xp"])
+            newly_done.append(i)
+    return p, newly_done
+
+def complete_wellness_quest(p, index):
+    """Mark a wellness quest done, award XP, save. Returns (player, leveled_up, new_level)."""
+    p["daily_quests"][index]["done"] = True
+    p, leveled_up, new_level = add_xp(p, p["daily_quests"][index]["xp"])
+    save_player(p)
+    return p, leveled_up, new_level
 
 # ============================================================
 #  MASCOT
@@ -246,17 +280,17 @@ def get_mascot_mood(p):
     today = str(date.today())
     hour  = datetime.now().hour
     days_since = (date.today() - date.fromisoformat(last)).days if last else 99
-    if hour >= 23 or hour <= 4:  return "chaotic"
-    if days_since >= 3:          return "sad"
+    if hour >= 23 or hour <= 4: return "chaotic"
+    if days_since >= 3:         return "sad"
     if p.get("streak", 0) >= 7: return "proud"
-    if last == today:            return "happy"
+    if last == today:           return "happy"
     return "sleepy"
 
 def mascot_line(mood):
     return random.choice(MASCOT_LINES.get(mood, MASCOT_LINES["happy"]))
 
 # ============================================================
-#  THEMES  (colors + CSS)
+#  THEMES
 # ============================================================
 
 THEMES = {
@@ -380,9 +414,10 @@ FONT_IMPORTS = {
 }
 
 def build_css(theme_key):
-    t = THEMES.get(theme_key, THEMES["cozy_cafe"])
-    c = t["c"]
-    fd, fb = t["font_display"], t["font_body"]
+    t  = THEMES.get(theme_key, THEMES["cozy_cafe"])
+    c  = t["c"]
+    fd = t["font_display"]
+    fb = t["font_body"]
     imports = "\n".join(
         f"@import url('https://fonts.googleapis.com/css2?family={FONT_IMPORTS[f]}&display=swap');"
         for f in {fd, fb} if f in FONT_IMPORTS
@@ -398,84 +433,122 @@ def build_css(theme_key):
 .stApp{{background:{c['bg']};background-image:{c['pattern']};background-attachment:fixed;font-family:var(--fb);color:var(--txt);min-height:100vh;}}
 #MainMenu,footer,header,.stDeployButton{{display:none!important;}}
 h1,h2,h3{{font-family:var(--fd);color:var(--txt);}}
+
+/* ── Sidebar ── */
 [data-testid="stSidebar"]{{background:{c['bg2']}!important;border-right:1px solid var(--border);}}
-[data-testid="stSidebar"] p,[data-testid="stSidebar"] span,[data-testid="stSidebar"] label{{color:var(--txt2)!important;}}
+[data-testid="stSidebar"] p,
+[data-testid="stSidebar"] span,
+[data-testid="stSidebar"] label{{color:var(--txt2)!important;}}
 
-/* Cards */
-.card{{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:20px 24px;
-  margin-bottom:16px;backdrop-filter:blur(12px);
+/* ── Cards ── */
+.card{{
+  background:var(--card);border:1px solid var(--border);border-radius:16px;
+  padding:20px 24px;margin-bottom:16px;backdrop-filter:blur(12px);
   box-shadow:0 4px 24px rgba(0,0,0,.3),0 0 40px var(--glow);
-  transition:transform .2s,box-shadow .2s;}}
-.card:hover{{transform:translateY(-2px);box-shadow:0 8px 32px rgba(0,0,0,.4),0 0 60px var(--glow);}}
+  transition:transform .2s,box-shadow .2s;
+}}
+.card:hover{{
+  transform:translateY(-2px);
+  box-shadow:0 8px 32px rgba(0,0,0,.4),0 0 60px var(--glow);
+}}
 
-/* XP bar */
+/* ── XP bar ── */
 .xptrack{{background:var(--pbg);border-radius:20px;height:16px;overflow:hidden;border:1px solid var(--border);margin:8px 0;}}
 .xpfill{{height:100%;background:var(--xpbar);border-radius:20px;
   box-shadow:0 0 10px var(--glow);transition:width .8s cubic-bezier(.4,0,.2,1);
   animation:shim 2s infinite;}}
 @keyframes shim{{0%,100%{{opacity:.9}}50%{{opacity:1}}}}
 
-/* Timer */
-.timerbig{{font-family:var(--fd);font-size:clamp(48px,8vw,80px);color:var(--accent);
-  text-align:center;text-shadow:0 0 30px var(--glow);letter-spacing:.05em;padding:20px 0;}}
+/* ── Timer ── */
+.timerbig{{
+  font-family:var(--fd);font-size:clamp(48px,8vw,80px);color:var(--accent);
+  text-align:center;text-shadow:0 0 30px var(--glow);letter-spacing:.05em;padding:20px 0;
+}}
 
-/* Stat box */
-.sbox{{background:var(--card);border:1px solid var(--border);border-radius:12px;
-  padding:16px;text-align:center;backdrop-filter:blur(8px);}}
-.snum{{font-family:var(--fd);font-size:2rem;font-weight:700;color:var(--accent);
-  text-shadow:0 0 20px var(--glow);display:block;}}
-.slbl{{font-size:.75rem;color:var(--txt2);text-transform:uppercase;letter-spacing:.1em;
-  margin-top:4px;display:block;}}
+/* ── Stat boxes ── */
+.sbox{{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;text-align:center;backdrop-filter:blur(8px);}}
+.snum{{font-family:var(--fd);font-size:2rem;font-weight:700;color:var(--accent);text-shadow:0 0 20px var(--glow);display:block;}}
+.slbl{{font-size:.75rem;color:var(--txt2);text-transform:uppercase;letter-spacing:.1em;margin-top:4px;display:block;}}
 
-/* Mascot */
+/* ── Mascot ── */
 .mascot{{text-align:center;padding:20px;animation:flt 3s ease-in-out infinite;}}
 @keyframes flt{{0%,100%{{transform:translateY(0)}}50%{{transform:translateY(-8px)}}}}
-.mbubble{{background:var(--card);border:1px solid var(--border);border-radius:12px 12px 12px 0;
-  padding:12px 16px;margin-top:12px;font-style:italic;color:var(--txt2);font-size:.9rem;}}
+.mbubble{{
+  background:var(--card);border:1px solid var(--border);
+  border-radius:12px 12px 12px 0;padding:12px 16px;
+  margin-top:12px;font-style:italic;color:var(--txt2);font-size:.9rem;
+}}
 
-/* Buttons */
-.stButton>button{{background:var(--btn)!important;color:var(--txt)!important;
+/* ── Buttons ── */
+.stButton>button{{
+  background:var(--btn)!important;color:var(--txt)!important;
   border:1px solid var(--border)!important;border-radius:10px!important;
   font-family:var(--fd)!important;padding:10px 24px!important;
-  transition:all .2s!important;box-shadow:0 0 20px var(--glow)!important;}}
-.stButton>button:hover{{transform:translateY(-1px)!important;
+  transition:all .2s!important;box-shadow:0 0 20px var(--glow)!important;
+}}
+.stButton>button:hover{{
+  transform:translateY(-1px)!important;
   box-shadow:0 4px 20px var(--glow),0 0 40px var(--glow)!important;
-  border-color:var(--accent)!important;}}
+  border-color:var(--accent)!important;
+}}
 
-/* Page title */
-.ptitle{{font-family:var(--fd);font-size:clamp(1.8rem,4vw,2.8rem);color:var(--txt);
-  text-shadow:0 0 30px var(--glow);margin-bottom:4px;}}
+/* ── Page title ── */
+.ptitle{{
+  font-family:var(--fd);font-size:clamp(1.8rem,4vw,2.8rem);
+  color:var(--txt);text-shadow:0 0 30px var(--glow);margin-bottom:4px;
+}}
 .psub{{color:var(--txt2);font-size:.9rem;margin-bottom:24px;}}
 
-/* Quest */
-.qitem{{background:var(--card);border:1px solid var(--border);border-radius:10px;
-  padding:12px 16px;margin-bottom:8px;}}
+/* ── Quest items ── */
+.qitem{{
+  background:var(--card);border:1px solid var(--border);
+  border-radius:10px;padding:12px 16px;margin-bottom:8px;
+}}
 
-/* Level-up banner */
-.lvlup{{background:linear-gradient(135deg,var(--card),rgba(255,255,255,.05));
+/* ── Level-up banner ── */
+.lvlup{{
+  background:linear-gradient(135deg,var(--card),rgba(255,255,255,.05));
   border:2px solid var(--accent);border-radius:16px;padding:20px;text-align:center;
-  box-shadow:0 0 60px var(--glow);animation:pglow 1s ease-in-out;}}
+  box-shadow:0 0 60px var(--glow);animation:pglow 1s ease-in-out;
+}}
 @keyframes pglow{{0%{{box-shadow:0 0 20px var(--glow)}}50%{{box-shadow:0 0 80px var(--glow)}}100%{{box-shadow:0 0 60px var(--glow)}}}}
 
-/* Badge */
-.badge{{background:var(--card);border:1px solid var(--accent);border-radius:8px;
-  padding:20px 16px;text-align:center;box-shadow:0 0 15px var(--glow);}}
+/* ── Badges ── */
+.badge{{
+  background:var(--card);border:1px solid var(--accent);border-radius:8px;
+  padding:20px 16px;text-align:center;box-shadow:0 0 15px var(--glow);
+}}
 .badge-locked{{opacity:.35;border-color:var(--border);box-shadow:none;}}
 
-/* Tabs */
+/* ── Tabs ── */
 .stTabs [data-baseweb="tab-list"]{{background:var(--bg2);border-radius:10px;padding:4px;gap:4px;}}
-.stTabs [data-baseweb="tab"]{{background:transparent!important;color:var(--txt2)!important;
-  border-radius:8px!important;font-family:var(--fd)!important;}}
-.stTabs [aria-selected="true"]{{background:var(--card)!important;color:var(--accent)!important;
-  box-shadow:0 0 20px var(--glow)!important;}}
+.stTabs [data-baseweb="tab"]{{background:transparent!important;color:var(--txt2)!important;border-radius:8px!important;font-family:var(--fd)!important;}}
+.stTabs [aria-selected="true"]{{background:var(--card)!important;color:var(--accent)!important;box-shadow:0 0 20px var(--glow)!important;}}
 
-/* Inputs */
-.stNumberInput input,.stTextInput input{{
-  background:var(--card)!important;color:var(--txt)!important;border-color:var(--border)!important;}}
+/* ── Inputs — scoped carefully so labels stay visible in main area ── */
+.stNumberInput input,
+.stTextInput input{{
+  background:var(--card)!important;
+  color:#111111!important;
+  border-color:var(--border)!important;
+}}
+/* Only dim labels inside sidebar, not globally */
+[data-testid="stSidebar"] .stNumberInput label,
+[data-testid="stSidebar"] .stTextInput label{{
+  color:var(--txt2)!important;
+}}
+/* Main content number-input labels inherit --txt */
+.stNumberInput label,
+.stTextInput label{{
+  color:var(--txt)!important;
+  font-family:var(--fb)!important;
+}}
 .stSelectbox>div>div{{background:var(--card)!important;border-color:var(--border)!important;color:var(--txt)!important;}}
 [data-testid="metric-container"]{{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px!important;}}
 [data-testid="metric-container"] label{{color:var(--txt2)!important;}}
 [data-testid="metric-container"] [data-testid="stMetricValue"]{{color:var(--accent)!important;font-family:var(--fd);}}
+
+/* ── Scrollbar ── */
 ::-webkit-scrollbar{{width:6px;}}
 ::-webkit-scrollbar-track{{background:var(--bg2);}}
 ::-webkit-scrollbar-thumb{{background:var(--border);border-radius:3px;}}
@@ -485,23 +558,28 @@ h1,h2,h3{{font-family:var(--fd);color:var(--txt);}}
 #  STREAMLIT APP
 # ============================================================
 
-st.set_page_config(page_title="✨ Study RPG", page_icon="📚", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(
+    page_title="✨ Study RPG",
+    page_icon="📚",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 # ── Session state ──────────────────────────────────────────
 def _init():
     defaults = {
-        "player":               load_player(),
-        "timer_running":        False,
-        "timer_start":          None,
-        "timer_mode":           "study",
-        "timer_duration":       25 * 60,
-        "time_remaining":       25 * 60,
-        "study_mins_set":       25,
-        "break_mins_set":       5,
-        "show_level_up":        False,
-        "new_level":            1,
-        "new_achievements":     [],
-        "page":                 "🏠 Home",
+        "player":           load_player(),
+        "timer_running":    False,
+        "timer_start":      None,
+        "timer_mode":       "study",
+        "timer_duration":   25 * 60,
+        "time_remaining":   25 * 60,
+        "study_mins_set":   25,
+        "break_mins_set":   5,
+        "show_level_up":    False,
+        "new_level":        1,
+        "new_achievements": [],
+        "page":             "🏠 Home",
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -513,84 +591,110 @@ _init()
 p = st.session_state.player
 st.markdown(f"<style>{build_css(p.get('theme','cozy_cafe'))}</style>", unsafe_allow_html=True)
 
-# ── Helpers ────────────────────────────────────────────────
-def H(html): st.markdown(html, unsafe_allow_html=True)
-
-def card(content):
-    H(f'<div class="card">{content}</div>')
-
-def xp_bar(pct, extra_style=""):
-    H(f'<div class="xptrack" style="{extra_style}"><div class="xpfill" style="width:{pct}%;"></div></div>')
+# ── Render helpers ─────────────────────────────────────────
+def H(html):
+    """Render raw HTML via st.markdown with unsafe_allow_html."""
+    st.markdown(html, unsafe_allow_html=True)
 
 def stat_box(value, label):
-    return f'<div class="sbox"><span class="snum">{value}</span><span class="slbl">{label}</span></div>'
+    """Return an HTML stat-box snippet (used inside larger H() blocks, never standalone)."""
+    return (
+        f'<div class="sbox">'
+        f'<span class="snum">{value}</span>'
+        f'<span class="slbl">{label}</span>'
+        f'</div>'
+    )
+
+def xp_bar_html(pct, extra_style=""):
+    """Return XP bar HTML snippet."""
+    return (
+        f'<div class="xptrack" style="{extra_style}">'
+        f'<div class="xpfill" style="width:{pct}%;"></div>'
+        f'</div>'
+    )
+
+def mascot_card_html(p):
+    """Return the mascot card as a self-contained HTML string."""
+    mood  = get_mascot_mood(p)
+    emoji = MASCOT_EMOJI[mood]
+    label = MASCOT_MOOD_LABEL[mood]
+    line  = mascot_line(mood)
+    return (
+        f'<div class="card">'
+        f'<div class="mascot">'
+        f'<span style="font-size:80px;filter:drop-shadow(0 0 20px var(--glow));">{emoji}</span>'
+        f'<div style="color:var(--txt2);font-size:.75rem;margin-top:8px;'
+        f'text-transform:uppercase;letter-spacing:.08em;">{label}</div>'
+        f'</div>'
+        f'<div class="mbubble">&#8220;{line}&#8221;</div>'
+        f'</div>'
+    )
 
 # ── Sidebar ────────────────────────────────────────────────
 with st.sidebar:
-    p = st.session_state.player
-    theme = THEMES.get(p.get("theme","cozy_cafe"), THEMES["cozy_cafe"])
-    H(f"""
-    <div style="text-align:center;padding:12px 0;">
-      <div style="font-family:var(--fd);font-size:1.4rem;color:var(--accent);">{theme['emoji']} Study RPG</div>
-      <div style="color:var(--txt2);font-size:.75rem;margin-top:4px;">{theme['name']}</div>
-    </div>""")
+    p     = st.session_state.player
+    theme = THEMES.get(p.get("theme", "cozy_cafe"), THEMES["cozy_cafe"])
+
+    H(
+        f'<div style="text-align:center;padding:12px 0;">'
+        f'<div style="font-family:var(--fd);font-size:1.4rem;color:var(--accent);">'
+        f'{theme["emoji"]} Study RPG</div>'
+        f'<div style="color:var(--txt2);font-size:.75rem;margin-top:4px;">{theme["name"]}</div>'
+        f'</div>'
+    )
     st.markdown("---")
 
-    level = p.get("level", 1)
-    xp    = p.get("xp", 0)
-    xp_in = xp % 100
-    H(f"""
-    <div style="margin-bottom:12px;">
-      <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
-        <span style="font-family:var(--fd);color:var(--accent);font-weight:600;">⚔️ Level {level}</span>
-        <span style="color:var(--txt2);font-size:.8rem;">{xp_in}/100 XP</span>
-      </div>
-      <div class="xptrack"><div class="xpfill" style="width:{xp_in}%;"></div></div>
-      <div style="color:var(--txt2);font-size:.7rem;margin-top:4px;text-align:center;">{get_level_title(level)}</div>
-    </div>""")
-
+    level  = p.get("level", 1)
+    xp     = p.get("xp", 0)
+    xp_in  = xp % 100
     streak = p.get("streak", 0)
     mins_t = p.get("total_study_minutes", 0)
-    H(f"""
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px;">
-      {stat_box(('🔥' if streak>0 else '💤')+str(streak), 'Day Streak')}
-      {stat_box(f"{mins_t//60}h{mins_t%60}m", 'Studied')}
-    </div>""")
+
+    H(
+        f'<div style="margin-bottom:12px;">'
+        f'<div style="display:flex;justify-content:space-between;margin-bottom:6px;">'
+        f'<span style="font-family:var(--fd);color:var(--accent);font-weight:600;">⚔️ Level {level}</span>'
+        f'<span style="color:var(--txt2);font-size:.8rem;">{xp_in}/100 XP</span>'
+        f'</div>'
+        + xp_bar_html(xp_in) +
+        f'<div style="color:var(--txt2);font-size:.7rem;margin-top:4px;text-align:center;">'
+        f'{get_level_title(level)}</div>'
+        f'</div>'
+    )
+
+    H(
+        f'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px;">'
+        + stat_box(("🔥" if streak > 0 else "💤") + str(streak), "Day Streak")
+        + stat_box(f"{mins_t // 60}h{mins_t % 60}m", "Studied") +
+        f'</div>'
+    )
 
     st.markdown("---")
-    for pg in ["🏠 Home","⏱️ Timer","🗺️ Quests","🎭 Themes","📊 Stats","🏆 Achievements"]:
+    for pg in ["🏠 Home", "⏱️ Timer", "🗺️ Quests", "🎭 Themes", "📊 Stats", "🏆 Achievements"]:
         if st.button(pg, key=f"nav_{pg}", use_container_width=True):
             st.session_state.page = pg
             st.rerun()
 
     st.markdown("---")
-    H(f"""
-    <div style="text-align:center;padding:8px;">
-      <div style="font-size:.7rem;color:var(--txt2);text-transform:uppercase;letter-spacing:.1em;">Active Title</div>
-      <div style="color:var(--accent);font-family:var(--fd);font-size:.9rem;margin-top:4px;">"{p.get('active_title','Student')}"</div>
-    </div>""")
+    H(
+        f'<div style="text-align:center;padding:8px;">'
+        f'<div style="font-size:.7rem;color:var(--txt2);text-transform:uppercase;letter-spacing:.1em;">Active Title</div>'
+        f'<div style="color:var(--accent);font-family:var(--fd);font-size:.9rem;margin-top:4px;">'
+        f'&#8220;{p.get("active_title", "Student")}&#8221;</div>'
+        f'</div>'
+    )
 
-# ── Complete session handler ────────────────────────────────
+# ── Complete session handler ───────────────────────────────
 def complete_session():
     p = st.session_state.player
     if st.session_state.timer_mode == "study":
-        mins    = st.session_state.study_mins_set
-        xp_earn = calculate_xp_gain(mins)
-        p = add_session(p, mins, xp_earn)
+        mins     = st.session_state.study_mins_set
+        xp_earn  = calculate_xp_gain(mins)
+        p        = add_session(p, mins, xp_earn)
         p, leveled_up, new_lv = add_xp(p, xp_earn)
-        p, _ = update_streak(p)
+        p        = update_streak(p)
         p, new_ach = check_achievements(p)
-
-        # Quest progress
-        for i, q in enumerate(p.get("daily_quests", [])):
-            if not q.get("done"):
-                completed = False
-                if q["type"] == "sessions"      and p["sessions_completed"] >= q["target"]: completed = True
-                elif q["type"] == "minutes"     and p["total_study_minutes"] >= q["target"]: completed = True
-                elif q["type"] == "long_session" and mins >= q["target"]: completed = True
-                if completed:
-                    p["daily_quests"][i]["done"] = True
-                    p, _, _ = add_xp(p, q["xp"])
+        p, _     = evaluate_quest_auto_progress(p, mins_this_session=mins)
 
         save_player(p)
         st.session_state.player           = p
@@ -599,20 +703,21 @@ def complete_session():
             st.session_state.show_level_up = True
             st.session_state.new_level     = new_lv
 
-        # Switch to break
-        st.session_state.timer_mode      = "break"
-        st.session_state.timer_duration  = st.session_state.break_mins_set * 60
-        st.session_state.time_remaining  = st.session_state.break_mins_set * 60
+        st.session_state.timer_mode     = "break"
+        st.session_state.timer_duration = st.session_state.break_mins_set * 60
+        st.session_state.time_remaining = st.session_state.break_mins_set * 60
     else:
-        st.session_state.timer_mode      = "study"
-        st.session_state.timer_duration  = st.session_state.study_mins_set * 60
-        st.session_state.time_remaining  = st.session_state.study_mins_set * 60
+        st.session_state.timer_mode     = "study"
+        st.session_state.timer_duration = st.session_state.study_mins_set * 60
+        st.session_state.time_remaining = st.session_state.study_mins_set * 60
 
     st.session_state.timer_running = False
     st.session_state.timer_start   = None
     st.rerun()
 
-# ── Pages ──────────────────────────────────────────────────
+# ============================================================
+#  PAGES
+# ============================================================
 page = st.session_state.page
 
 # ════════════════════ HOME ════════════════════
@@ -626,13 +731,17 @@ if page == "🏠 Home":
     H(f'<div class="ptitle">{greeting}, {p.get("name","Scholar")}! ✨</div>')
     H('<div class="psub">The knowledge won\'t gain itself. (Well, unless you start a session.)</div>')
 
-    # Level-up banner
+    # Level-up banner — shown on its own, no other content beneath it this render
     if st.session_state.show_level_up:
-        H(f"""<div class="lvlup">
-          <div style="font-family:var(--fd);font-size:2rem;color:var(--accent);">⬆️ LEVEL UP! ⬆️</div>
-          <div style="font-size:1.2rem;color:var(--txt);margin:8px 0;">You're now Level {st.session_state.new_level}!</div>
-          <div style="color:var(--txt2);">{get_level_title(st.session_state.new_level)} · New rewards may have unlocked!</div>
-        </div>""")
+        H(
+            f'<div class="lvlup">'
+            f'<div style="font-family:var(--fd);font-size:2rem;color:var(--accent);">⬆️ LEVEL UP! ⬆️</div>'
+            f'<div style="font-size:1.2rem;color:var(--txt);margin:8px 0;">'
+            f'You\'re now Level {st.session_state.new_level}!</div>'
+            f'<div style="color:var(--txt2);">{get_level_title(st.session_state.new_level)}'
+            f' · New rewards may have unlocked!</div>'
+            f'</div>'
+        )
         if st.button("🎉 Awesome!"):
             st.session_state.show_level_up = False
             st.rerun()
@@ -640,99 +749,111 @@ if page == "🏠 Home":
 
     for ach_key in st.session_state.new_achievements:
         ach = ACHIEVEMENTS.get(ach_key, {})
-        st.success(f"{ach.get('icon','🏆')} Achievement Unlocked: **{ach.get('name','')}** — {ach.get('desc','')}")
+        st.success(
+            f"{ach.get('icon','🏆')} Achievement Unlocked: **{ach.get('name','')}** — {ach.get('desc','')}"
+        )
     st.session_state.new_achievements = []
 
     col1, col2 = st.columns([3, 2])
 
     with col1:
-        level = p.get("level",1); xp = p.get("xp",0)
-        xp_in = xp % 100; sessions = p.get("sessions_completed",0)
+        level    = p.get("level", 1)
+        xp       = p.get("xp", 0)
+        xp_in    = xp % 100
+        sessions = p.get("sessions_completed", 0)
 
-        H(f"""<div class="card">
-          <div style="font-family:var(--fd);font-size:1.1rem;color:var(--accent);margin-bottom:12px;">⚡ Your Stats</div>
-          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px;">
-            {stat_box(level,'Level')}
-            {stat_box(('🔥' if p.get('streak',0)>=3 else '')+str(p.get('streak',0)),'Streak')}
-            {stat_box(sessions,'Sessions')}
-          </div>
-          <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
-            <span style="color:var(--txt2);font-size:.85rem;">XP Progress</span>
-            <span style="color:var(--accent);font-size:.85rem;">{xp_in}/100</span>
-          </div>
-          <div class="xptrack"><div class="xpfill" style="width:{xp_in}%;"></div></div>
-          <div style="color:var(--txt2);font-size:.75rem;margin-top:4px;">Total XP: {xp} · {get_level_title(level)}</div>
-        </div>""")
+        # ── Stats card ──────────────────────────────────────
+        H(
+            f'<div class="card">'
+            f'<div style="font-family:var(--fd);font-size:1.1rem;color:var(--accent);margin-bottom:12px;">⚡ Your Stats</div>'
+            f'<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px;">'
+            + stat_box(level, "Level")
+            + stat_box(("🔥" if p.get("streak", 0) >= 3 else "") + str(p.get("streak", 0)), "Streak")
+            + stat_box(sessions, "Sessions") +
+            f'</div>'
+            f'<div style="display:flex;justify-content:space-between;margin-bottom:6px;">'
+            f'<span style="color:var(--txt2);font-size:.85rem;">XP Progress</span>'
+            f'<span style="color:var(--accent);font-size:.85rem;">{xp_in}/100</span>'
+            f'</div>'
+            + xp_bar_html(xp_in) +
+            f'<div style="color:var(--txt2);font-size:.75rem;margin-top:4px;">'
+            f'Total XP: {xp} · {get_level_title(level)}</div>'
+            f'</div>'
+        )
 
-        # Quests Block
-        quests_html = f"""<div class="card">
-          <div style="font-family:var(--fd);font-size:1.1rem;color:var(--accent);margin-bottom:12px;">📜 Today's Quests</div>"""
-        
-        for i, q in enumerate(p.get("daily_quests",[])):
-            done = q.get("done", False)
-            icon = "✅" if done else "◻️"
+        # ── Quest cards (pure HTML, no Streamlit widgets inside) ──
+        quests     = p.get("daily_quests", [])
+        quests_html = (
+            '<div class="card">'
+            '<div style="font-family:var(--fd);font-size:1.1rem;color:var(--accent);margin-bottom:12px;">'
+            '📜 Today\'s Quests</div>'
+        )
+        for q in quests:
+            done  = q.get("done", False)
+            icon  = "✅" if done else "◻️"
             alpha = ".5" if done else "1"
-            quests_html += f"""
-            <div class="qitem" style="opacity:{alpha};display:flex;align-items:center;gap:12px;margin-bottom:8px;">
-              <span style="font-size:1.2rem;">{icon}</span>
-              <div style="flex:1;">
-                <div style="color:var(--txt);font-size:.9rem;">{q["text"]}</div>
-                <div style="color:var(--accent);font-size:.75rem;">+{q["xp"]} XP</div>
-              </div>
-            </div>"""
-        
-        quests_html += "</div>"
+            quests_html += (
+                f'<div class="qitem" style="opacity:{alpha};display:flex;align-items:center;gap:12px;margin-bottom:8px;">'
+                f'<span style="font-size:1.2rem;">{icon}</span>'
+                f'<div style="flex:1;">'
+                f'<div style="color:var(--txt);font-size:.9rem;">{q["text"]}</div>'
+                f'<div style="color:var(--accent);font-size:.75rem;">+{q["xp"]} XP</div>'
+                f'</div>'
+                f'</div>'
+            )
+        quests_html += '</div>'
         H(quests_html)
 
-        # Action Buttons for Quest Completions rendered cleanly below
-        for i, q in enumerate(p.get("daily_quests",[])):
+        # Wellness quest buttons live outside the HTML card (Streamlit native widget)
+        for i, q in enumerate(quests):
             if not q.get("done") and q.get("type") == "wellness":
-                if st.button(f"✔ Mark Done: {q['text']}", key=f"wq_{i}", use_container_width=True):
-                    p["daily_quests"][i]["done"] = True
-                    p, lv, nl = add_xp(p, q["xp"])
-                    save_player(p); st.session_state.player = p
-                    if lv: st.session_state.show_level_up=True; st.session_state.new_level=nl
+                if st.button(f"✔ Mark Done: {q['text']}", key=f"home_wq_{i}", use_container_width=True):
+                    p, lv, nl = complete_wellness_quest(p, i)
+                    st.session_state.player = p
+                    if lv:
+                        st.session_state.show_level_up = True
+                        st.session_state.new_level     = nl
                     st.rerun()
 
-        st.write("") # subtle padding spacer
+        st.write("")
         if st.button("⚡ Start Studying Now!", use_container_width=True):
-            st.session_state.page = "⏱️ Timer"; st.rerun()
+            st.session_state.page = "⏱️ Timer"
+            st.rerun()
 
     with col2:
-        mood   = get_mascot_mood(p)
-        emoji  = MASCOT_EMOJI[mood]
-        label  = MASCOT_MOOD_LABEL[mood]
-        line   = mascot_line(mood)
+        H(mascot_card_html(p))
 
-        H(f"""<div class="card">
-          <div class="mascot"><span style="font-size:80px;filter:drop-shadow(0 0 20px var(--glow));">{emoji}</span>
-            <div style="color:var(--txt2);font-size:.75rem;margin-top:8px;text-transform:uppercase;letter-spacing:.08em;">{label}</div>
-          </div>
-          <div class="mbubble">"{line}"</div>
-        </div>""")
-
-        streak = p.get("streak",0)
+        streak = p.get("streak", 0)
         smsg = (
-            "Start your first session to ignite the streak! 🌟" if streak==0 else
-            "Day 1! The journey of a thousand pages begins..." if streak==1 else
-            "Building momentum! Don't stop now!" if streak<3 else
-            "You're on FIRE! The streak is real!" if streak<7 else
+            "Start your first session to ignite the streak! 🌟" if streak == 0 else
+            "Day 1! The journey of a thousand pages begins..."   if streak == 1 else
+            "Building momentum! Don't stop now!"                 if streak < 3  else
+            "You're on FIRE! The streak is real!"                if streak < 7  else
             f"{streak} days?! You are BUILT different."
         )
-        H(f"""<div class="card" style="text-align:center;">
-          <div style="font-size:2.5rem;">{'🔥'*min(streak,5) if streak>0 else '💫'}</div>
-          <div style="font-family:var(--fd);font-size:1.5rem;color:var(--accent);margin:8px 0;">{streak} Day Streak</div>
-          <div style="color:var(--txt2);font-size:.85rem;font-style:italic;">{smsg}</div>
-        </div>""")
+        H(
+            f'<div class="card" style="text-align:center;">'
+            f'<div style="font-size:2.5rem;">{"🔥" * min(streak, 5) if streak > 0 else "💫"}</div>'
+            f'<div style="font-family:var(--fd);font-size:1.5rem;color:var(--accent);margin:8px 0;">'
+            f'{streak} Day Streak</div>'
+            f'<div style="color:var(--txt2);font-size:.85rem;font-style:italic;">{smsg}</div>'
+            f'</div>'
+        )
 
-        tm = p.get("total_study_minutes",0)
-        H(f"""<div class="card" style="text-align:center;">
-          <div style="font-size:1.8rem;color:var(--accent);font-family:var(--fd);">{tm//60}h {tm%60}m</div>
-          <div style="color:var(--txt2);font-size:.8rem;margin-top:4px;">Total Study Time ⏳</div>
-          <div style="color:var(--txt2);font-size:.75rem;margin-top:8px;font-style:italic;">
-            {"That's practically a part-time job. Incredible." if tm//60>=10 else "Every minute counts! Keep going." if tm>=60 else "Your first hour awaits. You've got this!"}
-          </div>
-        </div>""")
+        tm = p.get("total_study_minutes", 0)
+        tm_msg = (
+            "That's practically a part-time job. Incredible." if tm // 60 >= 10 else
+            "Every minute counts! Keep going."                if tm >= 60         else
+            "Your first hour awaits. You've got this!"
+        )
+        H(
+            f'<div class="card" style="text-align:center;">'
+            f'<div style="font-size:1.8rem;color:var(--accent);font-family:var(--fd);">'
+            f'{tm // 60}h {tm % 60}m</div>'
+            f'<div style="color:var(--txt2);font-size:.8rem;margin-top:4px;">Total Study Time ⏳</div>'
+            f'<div style="color:var(--txt2);font-size:.75rem;margin-top:8px;font-style:italic;">{tm_msg}</div>'
+            f'</div>'
+        )
 
 # ════════════════════ TIMER ════════════════════
 elif page == "⏱️ Timer":
@@ -742,50 +863,62 @@ elif page == "⏱️ Timer":
     col_main, col_side = st.columns([3, 2])
 
     with col_main:
-        H('<div class="card">')
-
+        # Duration inputs — native Streamlit widgets, NOT wrapped in raw HTML
         if not st.session_state.timer_running and st.session_state.timer_mode == "study":
             c1, c2 = st.columns(2)
             with c1:
-                sm = st.number_input("Study Duration (min)", 5, 180, st.session_state.study_mins_set, 5)
+                sm = st.number_input(
+                    "Study Duration (min)", 5, 180,
+                    st.session_state.study_mins_set, 5,
+                )
                 st.session_state.study_mins_set = sm
             with c2:
-                bm = st.number_input("Break Duration (min)", 1, 60, st.session_state.break_mins_set, 1)
+                bm = st.number_input(
+                    "Break Duration (min)", 1, 60,
+                    st.session_state.break_mins_set, 1,
+                )
                 st.session_state.break_mins_set = bm
 
-        # Recalc remaining if running
+        # Recalculate remaining time if running
         tr = st.session_state.time_remaining
         if st.session_state.timer_running and st.session_state.timer_start:
             elapsed = time.time() - st.session_state.timer_start
-            tr = max(0, st.session_state.timer_duration - int(elapsed))
+            tr      = max(0, st.session_state.timer_duration - int(elapsed))
             st.session_state.time_remaining = tr
 
         mode_lbl = "📚 Study Time" if st.session_state.timer_mode == "study" else "☕ Break Time"
         pct      = int((1 - tr / st.session_state.timer_duration) * 100) if st.session_state.timer_duration else 100
         xp_prev  = calculate_xp_gain(st.session_state.study_mins_set)
 
-        H(f"""
-        <div style="text-align:center;margin:8px 0;">
-          <div style="color:var(--txt2);font-size:.85rem;text-transform:uppercase;letter-spacing:.1em;margin-bottom:8px;">{mode_lbl}</div>
-          <div class="timerbig">{tr//60:02d}:{tr%60:02d}</div>
-          <div class="xptrack" style="max-width:400px;margin:8px auto;">
-            <div class="xpfill" style="width:{pct}%;"></div>
-          </div>
-          <div style="color:var(--txt2);font-size:.8rem;margin-top:6px;">
-            {pct}% complete · XP on finish: ~{xp_prev} ✨
-          </div>
-        </div>""")
+        # Timer display card — self-contained HTML block, no widgets inside
+        H(
+            f'<div class="card">'
+            f'<div style="text-align:center;margin:8px 0;">'
+            f'<div style="color:var(--txt2);font-size:.85rem;text-transform:uppercase;'
+            f'letter-spacing:.1em;margin-bottom:8px;">{mode_lbl}</div>'
+            f'<div class="timerbig">{tr // 60:02d}:{tr % 60:02d}</div>'
+            + xp_bar_html(pct, "max-width:400px;margin:8px auto;") +
+            f'<div style="color:var(--txt2);font-size:.8rem;margin-top:6px;">'
+            f'{pct}% complete &middot; XP on finish: ~{xp_prev} ✨'
+            f'</div>'
+            f'</div>'
+            f'</div>'
+        )
 
+        # Timer control buttons — native Streamlit, placed after the display card
         b1, b2, b3 = st.columns(3)
         with b1:
             if not st.session_state.timer_running:
                 if st.button("▶ Start", use_container_width=True):
-                    dur = (st.session_state.study_mins_set if st.session_state.timer_mode=="study"
-                           else st.session_state.break_mins_set) * 60
-                    st.session_state.timer_duration  = dur
-                    st.session_state.time_remaining  = dur
-                    st.session_state.timer_start     = time.time()
-                    st.session_state.timer_running   = True
+                    dur = (
+                        st.session_state.study_mins_set
+                        if st.session_state.timer_mode == "study"
+                        else st.session_state.break_mins_set
+                    ) * 60
+                    st.session_state.timer_duration = dur
+                    st.session_state.time_remaining = dur
+                    st.session_state.timer_start    = time.time()
+                    st.session_state.timer_running  = True
                     st.rerun()
             else:
                 if st.button("⏸ Pause", use_container_width=True):
@@ -799,12 +932,12 @@ elif page == "⏱️ Timer":
                     st.rerun()
         with b2:
             if st.button("↺ Reset", use_container_width=True):
-                st.session_state.timer_running   = False
-                st.session_state.timer_start     = None
-                st.session_state.timer_mode      = "study"
+                st.session_state.timer_running  = False
+                st.session_state.timer_start    = None
+                st.session_state.timer_mode     = "study"
                 dur = st.session_state.study_mins_set * 60
-                st.session_state.timer_duration  = dur
-                st.session_state.time_remaining  = dur
+                st.session_state.timer_duration = dur
+                st.session_state.time_remaining = dur
                 st.rerun()
         with b3:
             if st.button("✅ Complete", use_container_width=True):
@@ -813,36 +946,39 @@ elif page == "⏱️ Timer":
         if st.session_state.timer_running and tr <= 0:
             complete_session()
 
-        H('</div>')
-
         if st.session_state.timer_running:
             time.sleep(1)
             st.rerun()
 
     with col_side:
-        sm       = st.session_state.study_mins_set
-        xp_earn  = calculate_xp_gain(sm)
-        bonus    = xp_earn - sm * 2
-        bonus_ln = (f"<div style='color:var(--txt2);font-size:.9rem;margin-bottom:8px;'>Bonus XP: <span style='color:var(--accent);'>+{bonus} 🎁</span></div>"
-                    if bonus > 0 else "")
-        note     = ("Bonus unlocked for sessions 45min+!" if sm >= 45
-                    else f"{45-sm} more minutes for a bonus!")
+        sm      = st.session_state.study_mins_set
+        xp_earn = calculate_xp_gain(sm)
+        bonus   = xp_earn - sm * 2
 
-        H(f"""<div class="card">
-          <div style="font-family:var(--fd);color:var(--accent);margin-bottom:12px;">⚡ XP Rewards</div>
-          <div style="color:var(--txt2);font-size:.9rem;margin-bottom:8px;">Base XP: <span style="color:var(--txt);">{sm*2}</span></div>
-          {bonus_ln}
-          <div style="color:var(--accent);font-size:1.2rem;font-family:var(--fd);">Total: +{xp_earn} XP</div>
-          <div style="color:var(--txt2);font-size:.75rem;margin-top:8px;font-style:italic;">{note}</div>
-        </div>""")
+        # Build bonus line using a helper to guarantee clean HTML (fixes Issue 2)
+        if bonus > 0:
+            bonus_html = (
+                f'<div style="color:var(--txt2);font-size:.9rem;margin-bottom:8px;">'
+                f'Bonus XP: <span style="color:var(--accent);">+{bonus} 🎁</span></div>'
+            )
+            bonus_note = "Bonus unlocked for sessions 45min+!"
+        else:
+            bonus_html = ""
+            bonus_note = f"{45 - sm} more minutes for a bonus!"
 
-        mood  = get_mascot_mood(st.session_state.player)
-        emoji = MASCOT_EMOJI[mood]
-        line  = mascot_line(mood)
-        H(f"""<div class="card">
-          <div style="text-align:center;font-size:3rem;margin-bottom:12px;">{emoji}</div>
-          <div class="mbubble">"{line}"</div>
-        </div>""")
+        # XP Rewards card — one atomic H() call
+        H(
+            f'<div class="card">'
+            f'<div style="font-family:var(--fd);color:var(--accent);margin-bottom:12px;">⚡ XP Rewards</div>'
+            f'<div style="color:var(--txt2);font-size:.9rem;margin-bottom:8px;">'
+            f'Base XP: <span style="color:var(--txt);">{sm * 2}</span></div>'
+            + bonus_html +
+            f'<div style="color:var(--accent);font-size:1.2rem;font-family:var(--fd);">Total: +{xp_earn} XP</div>'
+            f'<div style="color:var(--txt2);font-size:.75rem;margin-top:8px;font-style:italic;">{bonus_note}</div>'
+            f'</div>'
+        )
+
+        H(mascot_card_html(st.session_state.player))
 
         tip = random.choice([
             "📵 Put your phone face-down for max focus.",
@@ -852,10 +988,13 @@ elif page == "⏱️ Timer":
             "🪟 Natural light = natural energy.",
             "🧠 Teach it to a rubber duck. Works every time.",
         ])
-        H(f"""<div class="card">
-          <div style="color:var(--txt2);font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px;">💡 Study Tip</div>
-          <div style="color:var(--txt);font-size:.9rem;">{tip}</div>
-        </div>""")
+        H(
+            f'<div class="card">'
+            f'<div style="color:var(--txt2);font-size:.75rem;text-transform:uppercase;'
+            f'letter-spacing:.08em;margin-bottom:8px;">💡 Study Tip</div>'
+            f'<div style="color:var(--txt);font-size:.9rem;">{tip}</div>'
+            f'</div>'
+        )
 
 # ════════════════════ QUESTS ════════════════════
 elif page == "🗺️ Quests":
@@ -874,52 +1013,76 @@ elif page == "🗺️ Quests":
             done  = q.get("done", False)
             icon  = "✅" if done else "⚔️"
             alpha = ".5" if done else "1"
-            
-            # FIXED: Render cards as self-contained HTML elements using the proper helper or unnested structures
-            H(f"""<div class="card" style="opacity:{alpha};">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <div>
-                  <span style="font-size:1.5rem;margin-right:12px;">{icon}</span>
-                  <span style="font-family:var(--fd);color:var(--txt);font-size:1rem;">{q['text']}</span>
-                </div>
-                <div style="color:var(--accent);font-size:.9rem;white-space:nowrap;margin-left:12px;">+{q['xp']} XP</div>
-              </div>
-              {"<div style='color:var(--accent);font-size:.8rem;margin-top:8px;'>✨ Quest Complete!</div>" if done else ""}
-            </div>""")
-            
+
+            done_badge = (
+                '<div style="color:var(--accent);font-size:.8rem;margin-top:8px;">✨ Quest Complete!</div>'
+                if done else ""
+            )
+
+            # Each quest is its own complete, self-contained card
+            H(
+                f'<div class="card" style="opacity:{alpha};">'
+                f'<div style="display:flex;justify-content:space-between;align-items:center;">'
+                f'<div style="display:flex;align-items:center;gap:12px;">'
+                f'<span style="font-size:1.5rem;">{icon}</span>'
+                f'<span style="font-family:var(--fd);color:var(--txt);font-size:1rem;">{q["text"]}</span>'
+                f'</div>'
+                f'<div style="color:var(--accent);font-size:.9rem;white-space:nowrap;margin-left:12px;">'
+                f'+{q["xp"]} XP</div>'
+                f'</div>'
+                + done_badge +
+                f'</div>'
+            )
+
+            # Wellness button is a native widget placed below (not inside) the card
             if not done and q.get("type") == "wellness":
-                if st.button(f"✔ Mark Done", key=f"qq_{i}", use_container_width=True):
-                    p["daily_quests"][i]["done"] = True
-                    p, lv, nl = add_xp(p, q["xp"])
-                    save_player(p); st.session_state.player = p
-                    if lv: st.session_state.show_level_up=True; st.session_state.new_level=nl
+                if st.button("✔ Mark Done", key=f"quest_wq_{i}", use_container_width=True):
+                    p, lv, nl = complete_wellness_quest(p, i)
+                    st.session_state.player = p
+                    if lv:
+                        st.session_state.show_level_up = True
+                        st.session_state.new_level     = nl
                     st.rerun()
 
     with col2:
-        done_n = sum(1 for q in quests if q.get("done"))
+        done_n  = sum(1 for q in quests if q.get("done"))
         total_n = len(quests)
-        H(f"""<div class="card">
-          <div style="font-family:var(--fd);color:var(--accent);margin-bottom:16px;font-size:1.1rem;">📊 Quest Progress</div>
-          <div class="xptrack"><div class="xpfill" style="width:{int(done_n/total_n*100) if total_n else 0}%;"></div></div>
-          <div style="text-align:center;margin-top:12px;font-size:1.5rem;color:var(--txt);">{done_n}/{total_n} Complete</div>
-          <div style="color:var(--txt2);font-size:.8rem;text-align:center;margin-top:8px;">
-            {"🏆 All quests done! Legend." if done_n==total_n else f"{total_n-done_n} quest(s) remaining"}
-          </div>
-        </div>""")
-        H("""<div class="card">
-          <div style="font-family:var(--fd);color:var(--accent);margin-bottom:8px;">🔄 Quest Reset</div>
-          <div style="color:var(--txt2);font-size:.85rem;">Quests refresh daily at midnight. Complete them before they vanish into the void!</div>
-        </div>""")
+        pct_q   = int(done_n / total_n * 100) if total_n else 0
+
+        all_done_msg = (
+            "🏆 All quests done! Legend."
+            if done_n == total_n
+            else f"{total_n - done_n} quest(s) remaining"
+        )
+
+        H(
+            f'<div class="card">'
+            f'<div style="font-family:var(--fd);color:var(--accent);margin-bottom:16px;font-size:1.1rem;">'
+            f'📊 Quest Progress</div>'
+            + xp_bar_html(pct_q) +
+            f'<div style="text-align:center;margin-top:12px;font-size:1.5rem;color:var(--txt);">'
+            f'{done_n}/{total_n} Complete</div>'
+            f'<div style="color:var(--txt2);font-size:.8rem;text-align:center;margin-top:8px;">'
+            f'{all_done_msg}</div>'
+            f'</div>'
+        )
+        H(
+            '<div class="card">'
+            '<div style="font-family:var(--fd);color:var(--accent);margin-bottom:8px;">🔄 Quest Reset</div>'
+            '<div style="color:var(--txt2);font-size:.85rem;">Quests refresh daily at midnight. '
+            'Complete them before they vanish into the void!</div>'
+            '</div>'
+        )
 
 # ════════════════════ THEMES ════════════════════
 elif page == "🎭 Themes":
-    p = st.session_state.player
-    H('<div class="ptitle">🎭 Visual Themes</div>')
-    H('<div class="psub">Dress your study dungeon. Themes unlock as you level up!</div>')
-
+    p        = st.session_state.player
     unlocked = p.get("unlocked_themes", ["cozy_cafe"])
     current  = p.get("theme", "cozy_cafe")
     level    = p.get("level", 1)
+
+    H('<div class="ptitle">🎭 Visual Themes</div>')
+    H('<div class="psub">Dress your study dungeon. Themes unlock as you level up!</div>')
 
     for tk, th in THEMES.items():
         is_curr     = tk == current
@@ -927,92 +1090,132 @@ elif page == "🎭 Themes":
         can_unlock  = level >= th.get("unlock_level", 1)
 
         if is_curr:
-            border = "border:2px solid var(--accent);"
-            tag    = "✨ ACTIVE"; tc = "var(--accent)"
+            border_style = "border:2px solid var(--accent);"
+            tag = "✨ ACTIVE"
+            tc  = "var(--accent)"
         elif is_unlocked:
-            border = ""; tag = "✅ Unlocked"; tc = "#44cc88"
+            border_style = ""
+            tag = "✅ Unlocked"
+            tc  = "#44cc88"
         elif can_unlock:
-            border = "opacity:.7;"; tag = f"🔓 Available (Lv.{th['unlock_level']})"; tc = "var(--txt2)"
+            border_style = "opacity:.7;"
+            tag = f"🔓 Available (Lv.{th['unlock_level']})"
+            tc  = "var(--txt2)"
         else:
-            border = "opacity:.4;"; tag = f"🔒 Locked (Lv.{th['unlock_level']})"; tc = "var(--txt2)"
+            border_style = "opacity:.4;"
+            tag = f"🔒 Locked (Lv.{th['unlock_level']})"
+            tc  = "var(--txt2)"
 
-        H(f"""<div class="card" style="{border}">
-          <div style="display:flex;justify-content:space-between;align-items:start;">
-            <div>
-              <div style="font-family:var(--fd);font-size:1.2rem;color:var(--txt);">{th['name']}</div>
-              <div style="color:var(--txt2);font-size:.85rem;margin-top:4px;font-style:italic;">{th['desc']}</div>
-            </div>
-            <div style="color:{tc};font-size:.8rem;white-space:nowrap;margin-left:12px;padding-top:4px;">{tag}</div>
-          </div>
-        </div>""")
+        H(
+            f'<div class="card" style="{border_style}">'
+            f'<div style="display:flex;justify-content:space-between;align-items:start;">'
+            f'<div>'
+            f'<div style="font-family:var(--fd);font-size:1.2rem;color:var(--txt);">{th["name"]}</div>'
+            f'<div style="color:var(--txt2);font-size:.85rem;margin-top:4px;font-style:italic;">{th["desc"]}</div>'
+            f'</div>'
+            f'<div style="color:{tc};font-size:.8rem;white-space:nowrap;margin-left:12px;padding-top:4px;">{tag}</div>'
+            f'</div>'
+            f'</div>'
+        )
 
         if is_unlocked and not is_curr:
             if st.button(f"Switch to {th['name']}", key=f"sw_{tk}"):
-                p["theme"] = tk; save_player(p); st.session_state.player = p; st.rerun()
+                p["theme"] = tk
+                save_player(p)
+                st.session_state.player = p
+                st.rerun()
         elif can_unlock and not is_unlocked:
             if st.button(f"Unlock {th['name']}", key=f"ul_{tk}"):
-                p["unlocked_themes"].append(tk); p["theme"] = tk
-                save_player(p); st.session_state.player = p; st.rerun()
+                p["unlocked_themes"].append(tk)
+                p["theme"] = tk
+                save_player(p)
+                st.session_state.player = p
+                st.rerun()
 
-# ============================================================
-#  STATS
-# ============================================================
+# ════════════════════ STATS ════════════════════
 elif page == "📊 Stats":
-    p = st.session_state.player
+    p        = st.session_state.player
     history  = load_history()
     sessions = history.get("sessions", [])
 
     H('<div class="ptitle">📊 Study Statistics</div>')
     H('<div class="psub">The numbers never lie. (They\'re very impressed.)</div>')
 
-    tm   = p.get("total_study_minutes",0)
-    sc   = p.get("sessions_completed",0)
-    avg  = tm // sc if sc > 0 else 0
+    tm  = p.get("total_study_minutes", 0)
+    sc  = p.get("sessions_completed", 0)
+    avg = tm // sc if sc > 0 else 0
+
+    # Four stat cards via st.columns — each card is an independent H() call
     cols = st.columns(4)
-    for col, val, lbl, icon in zip(cols,
-        [f"{tm//60}h {tm%60}m", str(sc), f"{avg}m", str(p.get("streak",0))],
-        ["Total Study Time","Sessions Done","Avg Session","Current Streak"],
-        ["⏰","📚","⚡","🔥"]):
+    stat_rows = [
+        (f"{tm // 60}h {tm % 60}m", "Total Study Time", "⏰"),
+        (str(sc),                   "Sessions Done",     "📚"),
+        (f"{avg}m",                 "Avg Session",       "⚡"),
+        (str(p.get("streak", 0)),   "Current Streak",    "🔥"),
+    ]
+    for col, (val, lbl, icon) in zip(cols, stat_rows):
         with col:
-            H(f"""<div class="card" style="text-align:center;">
-              <div style="font-size:1.5rem;margin-bottom:8px;">{icon}</div>
-              <div style="font-family:var(--fd);font-size:1.5rem;color:var(--accent);">{val}</div>
-              <div style="color:var(--txt2);font-size:.75rem;margin-top:4px;">{lbl}</div>
-            </div>""")
+            H(
+                f'<div class="card" style="text-align:center;">'
+                f'<div style="font-size:1.5rem;margin-bottom:8px;">{icon}</div>'
+                f'<div style="font-family:var(--fd);font-size:1.5rem;color:var(--accent);">{val}</div>'
+                f'<div style="color:var(--txt2);font-size:.75rem;margin-top:4px;">{lbl}</div>'
+                f'</div>'
+            )
 
     if sessions:
-        H("""<div class="card" style="margin-top:16px;">
-          <div style="font-family:var(--fd);color:var(--accent);margin-bottom:12px;font-size:1.1rem;">📋 Recent Sessions</div>""")
+        # Build the entire recent-sessions card as one HTML string
+        rows_html = ""
         for s in reversed(sessions[-10:]):
-            ds = s["date"][:16].replace("T"," ")
-            H(f"""<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);">
-              <span style="color:var(--txt2);font-size:.85rem;">{ds}</span>
-              <span style="color:var(--txt);">{s['minutes']} min</span>
-              <span style="color:var(--accent);">+{s['xp_gained']} XP</span>
-            </div>""")
-        H("</div>")
+            ds = s["date"][:16].replace("T", " ")
+            rows_html += (
+                f'<div style="display:flex;justify-content:space-between;'
+                f'padding:8px 0;border-bottom:1px solid var(--border);">'
+                f'<span style="color:var(--txt2);font-size:.85rem;">{ds}</span>'
+                f'<span style="color:var(--txt);">{s["minutes"]} min</span>'
+                f'<span style="color:var(--accent);">+{s["xp_gained"]} XP</span>'
+                f'</div>'
+            )
+        H(
+            f'<div class="card" style="margin-top:16px;">'
+            f'<div style="font-family:var(--fd);color:var(--accent);margin-bottom:12px;font-size:1.1rem;">'
+            f'📋 Recent Sessions</div>'
+            + rows_html +
+            f'</div>'
+        )
     else:
-        H("""<div class="card" style="text-align:center;padding:40px;">
-          <div style="font-size:3rem;margin-bottom:12px;">🌱</div>
-          <div style="color:var(--txt2);">No sessions yet. Your legend begins with the first timer. ✨</div>
-        </div>""")
+        H(
+            '<div class="card" style="text-align:center;padding:40px;">'
+            '<div style="font-size:3rem;margin-bottom:12px;">🌱</div>'
+            '<div style="color:var(--txt2);">No sessions yet. Your legend begins with the first timer. ✨</div>'
+            '</div>'
+        )
 
 # ════════════════════ ACHIEVEMENTS ════════════════════
 elif page == "🏆 Achievements":
-    p = st.session_state.player
+    p      = st.session_state.player
     earned = p.get("achievements", [])
+
     H('<div class="ptitle">🏆 Achievements</div>')
     H('<div class="psub">The badges of your academic journey. Wear them with pride.</div>')
 
     cols = st.columns(3)
     for i, (key, ach) in enumerate(ACHIEVEMENTS.items()):
-        unlocked = key in earned
+        unlocked  = key in earned
+        glow_style = "box-shadow:0 0 20px var(--glow);" if unlocked else ""
+        lock_cls   = "badge" if unlocked else "badge badge-locked"
+        status_div = (
+            '<div style="color:var(--accent);font-size:.7rem;margin-top:8px;">✨ UNLOCKED</div>'
+            if unlocked else
+            '<div style="color:var(--txt2);font-size:.7rem;margin-top:8px;">🔒 Locked</div>'
+        )
         with cols[i % 3]:
-            cls = "badge" if unlocked else "badge badge-locked"
-            glow = "box-shadow:0 0 20px var(--glow);" if unlocked else ""
-            H(f"""<div class="card {cls}" style="{glow}">
-              <div style="font-size:2rem;margin-bottom:8px;">{ach['icon']}</div>
-              <div style="font-family:var(--fd);color:var(--accent);font-size:.95rem;margin-bottom:6px;">{ach['name']}</div>
-              <div style="color:var(--txt2);font-size:.75rem;">{ach['desc']}</div>
-              {"<div style='color:var(--accent);font-size:.7rem;margin-top:8px;'>✨ UNLOCKED</div>" if unlocked else "<div style='color:var(--txt2);font-size:.7rem;margin-top:8px;'>🔒 Locked</div>"}
-            </div>""")
+            H(
+                f'<div class="card {lock_cls}" style="{glow_style}">'
+                f'<div style="font-size:2rem;margin-bottom:8px;">{ach["icon"]}</div>'
+                f'<div style="font-family:var(--fd);color:var(--accent);font-size:.95rem;margin-bottom:6px;">'
+                f'{ach["name"]}</div>'
+                f'<div style="color:var(--txt2);font-size:.75rem;">{ach["desc"]}</div>'
+                + status_div +
+                f'</div>'
+            )
